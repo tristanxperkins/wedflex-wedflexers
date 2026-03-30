@@ -1,46 +1,40 @@
 import { NextResponse, type NextRequest } from "next/server";
-import { headers } from "next/headers";
-import { createClient } from "@supabase/supabase-js";
-
-const url = process.env.NEXT_PUBLIC_SUPABASE_URL!;
-const anon = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!;
+import { CreateServiceRequestSchema, zodError } from "@/app/lib/validation";
+import { createUserClient, requireAuth, rateLimitKey, errStr } from "@/app/lib/api-helpers";
+import { checkRateLimit, RATE_LIMITS } from "@/app/lib/rate-limit";
 
 export async function POST(req: NextRequest) {
   try {
-    const { title, category, location, offer_cents } = await req.json();
+    const json = await req.json();
+    const parsed = CreateServiceRequestSchema.safeParse(json);
 
-    if (!title || !category || !location) {
-      return NextResponse.json({ ok: false, error: "Missing fields" }, { status: 400 });
+    if (!parsed.success) {
+      return NextResponse.json(zodError(parsed), { status: 400 });
     }
 
-    const cents =
-      offer_cents === null || offer_cents === undefined
-        ? null
-        : Number.isFinite(Number(offer_cents))
-        ? Math.max(0, Math.floor(Number(offer_cents)))
-        : null;
+    const { title, category, location, offer_cents, description, accepted_terms, inspiration_images } =
+      parsed.data;
 
-    const hdrs = await headers();
-    const auth = hdrs.get("authorization") ?? "";
+    const supabase = await createUserClient();
+    const { user, response } = await requireAuth(supabase);
+    if (!user) return response!;
 
-    const supabase = createClient(url, anon, {
-      global: { headers: { Authorization: auth } },
-    });
+    // Rate limit
+    const rl = checkRateLimit(rateLimitKey(req, user.id), RATE_LIMITS.mutation);
+    if (rl) return rl;
 
-    // who am I
-    const { data: me, error: uErr } = await supabase.auth.getUser();
-    if (uErr || !me?.user) {
-      return NextResponse.json({ ok: false, error: "not authenticated" }, { status: 401 });
-    }
-
-    const insert = {
-      title: String(title).trim(),
-      category: String(category).trim(),
-      location: String(location).trim(),
-      offer_cents: cents,
-      couple_id: me.user.id,
+    const insert: Record<string, unknown> = {
+      title: title.trim(),
+      category: category.trim(),
+      location: location.trim(),
+      offer_cents,
+      couple_id: user.id,
       status: "open" as const,
     };
+
+    if (description !== undefined) insert.description = description.trim();
+    if (accepted_terms !== undefined) insert.accepted_terms = accepted_terms;
+    if (inspiration_images !== undefined) insert.inspiration_images = inspiration_images;
 
     const { data, error } = await supabase
       .from("service_requests")
@@ -52,7 +46,6 @@ export async function POST(req: NextRequest) {
 
     return NextResponse.json({ ok: true, id: data.id });
   } catch (e) {
-    const msg = e instanceof Error ? e.message : String(e);
-    return NextResponse.json({ ok: false, error: msg }, { status: 500 });
+    return NextResponse.json({ ok: false, error: errStr(e) }, { status: 500 });
   }
 }
