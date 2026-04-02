@@ -3,10 +3,9 @@ import Stripe from "stripe";
 import { createUserClient, requireAuth, rateLimitKey, errStr } from "@/app/lib/api-helpers";
 import { checkRateLimit, RATE_LIMITS } from "@/app/lib/rate-limit";
 
-const stripe = new Stripe(process.env.STRIPE_SECRET_KEY!);
-
 export async function POST(req: NextRequest) {
   try {
+    const stripe = new Stripe(process.env.STRIPE_SECRET_KEY!);
     const supabase = await createUserClient();
     const { user, response } = await requireAuth(supabase);
     if (!user) return response!;
