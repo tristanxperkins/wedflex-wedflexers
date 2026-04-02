@@ -6,26 +6,86 @@ import DashboardSidebar from "../../../components/DashboardSidebar";
 import Chat from "../../../components/chat";
 import { supabaseBrowser } from "../../../supabase/client";
 
-// This page shows your inbox as a WedFlexer.
-// For v1 we'll just let you pick a "conversation partner" by ID query param (?other=...)
-// and optionally a request context (?request=...).
+type RawThread = {
+  id: string;
+  user_one: string;
+  user_two: string;
+  request_id: string | null;
+  last_message_at: string | null;
+};
+
+type Thread = RawThread & {
+  otherUserId: string;
+  otherName: string | null;
+  requestTitle: string | null;
+};
 
 export default function WedflexerMessagesPage() {
-  const [meId, setMeId] = useState<string | null>(null);
-  const [otherId, setOtherId] = useState<string>("");
-  const [requestId, setRequestId] = useState<string>(""); // optional
-  const [err, setErr] = useState<string | null>(null);
+  const [threads, setThreads] = useState<Thread[]>([]);
+  const [selected, setSelected] = useState<Thread | null>(null);
   const [loading, setLoading] = useState(true);
+  const [err, setErr] = useState<string | null>(null);
 
-  // grab logged-in user id for debugging / future use
   useEffect(() => {
     (async () => {
       try {
         const sb = supabaseBrowser();
-        const { data: me, error } = await sb.auth.getUser();
-        if (error) throw error;
-        if (!me?.user) throw new Error("Not authenticated");
-        setMeId(me.user.id);
+        const { data: userData, error: userErr } = await sb.auth.getUser();
+        if (userErr || !userData?.user) throw new Error("Not authenticated");
+        const uid = userData.user.id;
+
+        const { data: rawThreads, error: tErr } = await sb
+          .from("message_threads")
+          .select("id,user_one,user_two,request_id,last_message_at")
+          .or(`user_one.eq.${uid},user_two.eq.${uid}`)
+          .order("last_message_at", { ascending: false });
+        if (tErr) throw tErr;
+
+        const rows = (rawThreads ?? []) as RawThread[];
+        const enriched = rows.map((t) => ({
+          ...t,
+          otherUserId: t.user_one === uid ? t.user_two : t.user_one,
+          otherName: null as string | null,
+          requestTitle: null as string | null,
+        }));
+
+        // Fetch couple display names from profiles
+        const otherIds = [...new Set(enriched.map((t) => t.otherUserId))];
+        const nameMap: Record<string, string> = {};
+        if (otherIds.length > 0) {
+          const { data: profiles } = await sb
+            .from("profiles")
+            .select("id,couple_display_name")
+            .in("id", otherIds);
+          (profiles ?? []).forEach(
+            (p: { id: string; couple_display_name: string | null }) => {
+              if (p.couple_display_name) nameMap[p.id] = p.couple_display_name;
+            }
+          );
+        }
+
+        // Fetch service request titles
+        const requestIds = enriched
+          .map((t) => t.request_id)
+          .filter(Boolean) as string[];
+        const titleMap: Record<string, string> = {};
+        if (requestIds.length > 0) {
+          const { data: reqs } = await sb
+            .from("service_requests")
+            .select("id,title")
+            .in("id", requestIds);
+          (reqs ?? []).forEach((r: { id: string; title: string }) => {
+            titleMap[r.id] = r.title;
+          });
+        }
+
+        setThreads(
+          enriched.map((t) => ({
+            ...t,
+            otherName: nameMap[t.otherUserId] ?? null,
+            requestTitle: t.request_id ? (titleMap[t.request_id] ?? null) : null,
+          }))
+        );
       } catch (e) {
         setErr(e instanceof Error ? e.message : String(e));
       } finally {
@@ -34,8 +94,6 @@ export default function WedflexerMessagesPage() {
     })();
   }, []);
 
-  // We’ll let you manually enter "other user id" to open a chat for now
-  // (later we’ll replace this with a list of threads from the DB).
   return (
     <RequireAuth>
       <main className="max-w-6xl mx-auto p-6 grid gap-6 lg:grid-cols-[240px_1fr]">
@@ -45,59 +103,63 @@ export default function WedflexerMessagesPage() {
           <header>
             <h1 className="text-2xl font-semibold">Messages</h1>
             <p className="text-sm opacity-70">
-              Chat with couples about gigs. (Demo view)
+              Chat with couples about gigs.
             </p>
           </header>
 
-          {loading && <p>Loading…</p>}
+          {loading && <p className="text-sm text-slate-500">Loading…</p>}
           {err && <p className="text-red-600 text-sm">Error: {err}</p>}
 
-          {!loading && (
-            <>
-              <div className="border rounded-lg p-4 space-y-3">
-                <div className="text-sm font-medium">Open a conversation</div>
-
-                <label className="block text-sm">
-                  <span className="block text-xs mb-1">
-                    Other user ID (the couple&apos;s user id)
-                  </span>
-                  <input
-                    className="border rounded px-2 py-1 w-full text-sm"
-                    placeholder="paste other user's id"
-                    value={otherId}
-                    onChange={(e) => setOtherId(e.target.value)}
-                  />
-                </label>
-
-                <label className="block text-sm">
-                  <span className="block text-xs mb-1">
-                    Request ID (optional, links convo to a specific offer)
-                  </span>
-                  <input
-                    className="border rounded px-2 py-1 w-full text-sm"
-                    placeholder="optional service_requests.id"
-                    value={requestId}
-                    onChange={(e) => setRequestId(e.target.value)}
-                  />
-                </label>
-
-                <p className="text-[11px] opacity-60">
-                  In production this will be a list of active threads. For now
-                  you can paste IDs from the DB to test end-to-end messaging.
-                </p>
+          {!loading && !err && (
+            <div className="grid gap-4 md:grid-cols-[280px_1fr]">
+              {/* Thread list */}
+              <div className="border rounded-lg divide-y overflow-hidden self-start">
+                {threads.length === 0 ? (
+                  <p className="p-4 text-sm opacity-70">
+                    No conversations yet. Messages from couples will appear here
+                    once you apply to offers.
+                  </p>
+                ) : (
+                  threads.map((t) => (
+                    <button
+                      key={t.id}
+                      onClick={() => setSelected(t)}
+                      className={`w-full text-left px-4 py-3 hover:bg-slate-50 transition-colors ${
+                        selected?.id === t.id ? "bg-purple-50 border-l-2 border-purple-700" : ""
+                      }`}
+                    >
+                      <div className="font-medium text-sm truncate">
+                        {t.otherName ?? `User ${t.otherUserId.slice(0, 8)}…`}
+                      </div>
+                      {t.requestTitle && (
+                        <div className="text-xs text-purple-700 truncate mt-0.5">
+                          {t.requestTitle}
+                        </div>
+                      )}
+                      {t.last_message_at && (
+                        <div className="text-xs opacity-40 mt-0.5">
+                          {new Date(t.last_message_at).toLocaleDateString()}
+                        </div>
+                      )}
+                    </button>
+                  ))
+                )}
               </div>
 
-              {otherId ? (
-                <Chat
-                  otherUserId={otherId}
-                  requestId={requestId || undefined}
-                />
-              ) : (
-                <p className="text-sm opacity-70">
-                  Select a conversation above to start chatting.
-                </p>
-              )}
-            </>
+              {/* Chat panel */}
+              <div className="min-h-[300px]">
+                {selected ? (
+                  <Chat
+                    otherUserId={selected.otherUserId}
+                    requestId={selected.request_id ?? undefined}
+                  />
+                ) : (
+                  <div className="border rounded-lg p-6 text-sm opacity-70 text-center">
+                    Select a conversation to start chatting.
+                  </div>
+                )}
+              </div>
+            </div>
           )}
         </section>
       </main>
