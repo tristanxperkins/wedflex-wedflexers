@@ -2,11 +2,9 @@
 
 import Link from "next/link";
 import { supabaseBrowser } from "../supabase/client";
-import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 
 export default function Nav() {
-  const router = useRouter();
   const [email, setEmail] = useState<string | null>(null);
 
   useEffect(() => {
@@ -21,10 +19,8 @@ export default function Nav() {
   async function handleSignOut() {
     const sb = supabaseBrowser();
     await sb.auth.signOut();
-
-    // 🔥 ALWAYS return to home page
-    router.push("/");
-    router.refresh();
+    setEmail(null);
+    window.location.href = "/";
   }
 
   return (
