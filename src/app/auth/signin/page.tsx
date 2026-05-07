@@ -4,11 +4,31 @@ import { useState } from "react";
 // RELATIVE import = robust on Vercel
 import { supabaseBrowser } from "../../supabase/client";
 
+const DEMO_MODE = process.env.NEXT_PUBLIC_DEMO_MODE === "true";
+
 export default function SignInPage() {
   const [email, setEmail] = useState("");
   const [sending, setSending] = useState(false);
   const [sent, setSent] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [demoLoading, setDemoLoading] = useState(false);
+  const [demoError, setDemoError] = useState<string | null>(null);
+
+  async function startDemoSession() {
+    setDemoLoading(true);
+    setDemoError(null);
+    try {
+      const res = await fetch("/api/demo/create-user", { method: "POST" });
+      const json = await res.json();
+      if (!res.ok || !json.ok || !json.url) {
+        throw new Error(json.error ?? `HTTP ${res.status}`);
+      }
+      window.location.href = json.url as string;
+    } catch (err) {
+      setDemoError(err instanceof Error ? err.message : String(err));
+      setDemoLoading(false);
+    }
+  }
 
   async function sendLink(e: React.FormEvent) {
     e.preventDefault();
@@ -96,6 +116,27 @@ export default function SignInPage() {
                   WedFlex to this email address.
                 </p>
               </form>
+            )}
+            {DEMO_MODE && (
+              <div className="mt-6 pt-5 border-t border-dashed border-purple-200">
+                <p className="text-xs font-semibold text-purple-600 uppercase tracking-widest mb-2">
+                  Demo mode
+                </p>
+                <p className="text-xs text-slate-500 mb-3">
+                  Creates a fresh account with no onboarding completed — lets you walk through the full sign-up flow.
+                </p>
+                <button
+                  type="button"
+                  onClick={startDemoSession}
+                  disabled={demoLoading}
+                  className="inline-flex items-center justify-center rounded-lg px-5 py-2.5 text-sm font-semibold bg-purple-600 text-white shadow-sm hover:bg-purple-700 disabled:opacity-60 transition-colors"
+                >
+                  {demoLoading ? "Creating demo account…" : "Try demo (fresh onboarding)"}
+                </button>
+                {demoError && (
+                  <p className="mt-2 text-xs text-red-600">Error: {demoError}</p>
+                )}
+              </div>
             )}
           </section>
 
